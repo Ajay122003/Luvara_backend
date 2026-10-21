@@ -102,7 +102,10 @@ class AdminUpdateEmailAPIView(APIView):
     permission_classes = [IsAdminUserCustom]
 
     def put(self, request):
-        serializer = AdminEmailChangeSerializer(data=request.data)
+        serializer = AdminEmailChangeSerializer(
+            data=request.data,
+            context={"request": request},
+        )
         if serializer.is_valid():
             new_email = serializer.validated_data["new_email"]
 
@@ -1291,4 +1294,3 @@ class AdminBannerDetailAPIView(APIView):
                 "message": "Banner deleted successfully"
             }
         )
-

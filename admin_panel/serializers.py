@@ -285,8 +285,9 @@ class AdminEmailChangeSerializer(serializers.Serializer):
     new_email = serializers.EmailField()
 
     def validate_new_email(self, value):
-        if User.objects.filter(email=value).exists():
-            raise serializers.ValidationError("This email is already taken")
+        current_user = self.context["request"].user
+        if User.objects.filter(email__iexact=value).exclude(pk=current_user.pk).exists():
+            raise serializers.ValidationError("This email is already registered.")
         return value
 
 
