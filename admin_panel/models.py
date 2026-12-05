@@ -39,8 +39,11 @@ class AdminOTP(models.Model):
 class Banner(models.Model):
     video = CloudinaryField(
         resource_type="video",
-        folder="banner_videos"
+        folder="banner_videos",
+        blank=True,
+        null=True
     )
+    video_local = models.FileField(upload_to="banner_videos/", blank=True, null=True)
 
     is_active = models.BooleanField(default=True)
 

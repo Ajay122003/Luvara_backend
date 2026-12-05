@@ -157,7 +157,7 @@ CLOUDINARY_STORAGE = {
 
 STORAGES = {
     "default": {
-        "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
     },
     "staticfiles": {
         "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
@@ -323,8 +323,8 @@ STATICFILES_DIRS = [
     BASE_DIR / "static",
 ]
 
-# MEDIA_URL = "/media/"
-# MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_URL = "/media/"
+MEDIA_ROOT = BASE_DIR / "media"
 
 
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
@@ -333,7 +333,6 @@ EMAIL_PORT = 587
 EMAIL_USE_TLS = True
 
 # EMAIL_HOST_USER = "apikey"
-# EMAIL_HOST_PASSWORD = "errs tdlx lvms eijo" 
  # App Password
 
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER")

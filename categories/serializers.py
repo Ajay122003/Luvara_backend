@@ -5,6 +5,11 @@ from products.serializers import ProductSerializer
 
 
 class CategorySerializer(serializers.ModelSerializer):
+    image = serializers.ImageField(
+        source="image_local",
+        required=False,
+        allow_null=True
+    )
     image_url = serializers.SerializerMethodField(read_only=True)
     products = serializers.SerializerMethodField(read_only=True)  # ADD THIS
 
@@ -23,8 +28,12 @@ class CategorySerializer(serializers.ModelSerializer):
 
     def get_image_url(self, obj):
         request = self.context.get("request")
-        if obj.image:
-            return request.build_absolute_uri(obj.image.url)
+        if obj.image_local:
+            if request:
+                return request.build_absolute_uri(obj.image_local.url)
+            return obj.image_local.url
+        elif obj.image:
+            return obj.image.url
         return None
 
     def get_products(self, obj):

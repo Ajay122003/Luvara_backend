@@ -458,6 +458,8 @@ class AdminOfferSerializer(serializers.ModelSerializer):
     
 
 class BannerCreateSerializer(serializers.ModelSerializer):
+    video = serializers.FileField(source="video_local")
+
     class Meta:
         model = Banner
         fields = ["video", "is_active"]
@@ -471,8 +473,13 @@ class BannerSerializer(serializers.ModelSerializer):
 
     def get_video(self, obj):
         try:
+            if obj.video_local:
+                request = self.context.get("request")
+                if request:
+                    return request.build_absolute_uri(obj.video_local.url)
+                return obj.video_local.url
             return obj.video.build_url(
                 resource_type="video"
             )
-        except:
+        except Exception:
             return None
