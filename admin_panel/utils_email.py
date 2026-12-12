@@ -1,3 +1,5 @@
+from html import escape
+
 from django.core.mail import EmailMultiAlternatives, EmailMessage
 from django.conf import settings
 import random
@@ -77,35 +79,110 @@ def send_admin_otp_email(admin_user, otp):
 # ORDER STATUS UPDATE EMAIL
 # =========================
 def send_order_status_update_email(order):
+    status_label = order.status.replace("_", " ").title()
     subject = f"Order Update - {order.order_number}"
-
-    courier_block = ""
-    if order.courier_name or order.tracking_id:
-        courier_block = f"""
-Courier Name : {order.courier_name or "Not assigned yet"}
-Tracking ID  : {order.tracking_id or "Not available yet"}
-"""
-
-    message = f"""
-Hi {order.user.email},
+    address = order.get_shipping_address_snapshot() or {}
+    customer_email = escape(order.user.email)
+    order_number = escape(order.order_number)
+    courier_name = escape(order.courier_name or "Not assigned yet")
+    tracking_id = escape(order.tracking_id or "Not available yet")
+    address_html = "<br/>".join(
+        escape(value)
+        for value in (
+            address.get("name", ""),
+            address.get("phone", ""),
+            address.get("full_address", ""),
+            ", ".join(filter(None, (address.get("city", ""), address.get("state", "")))),
+            address.get("pincode", ""),
+        )
+        if value
+    ) or "Delivery address is unavailable"
+    message = f"""Hello {order.user.email},
 
 Your order status has been updated.
 
-Order Number : {order.order_number}
-Current Status: {order.status}
+Order number: {order.order_number}
+Current status: {status_label}
+Courier: {order.courier_name or "Not assigned yet"}
+Tracking ID: {order.tracking_id or "Not available yet"}
 
-{courier_block}
+Delivery address:
+{address.get("name", "")}
+{address.get("phone", "")}
+{address.get("full_address", "")}
+{address.get("city", "")}, {address.get("state", "")} {address.get("pincode", "")}
 
 Thank you for shopping with Luvara Store.
 """
+    headline = (
+        "Your order is on its way"
+        if order.status in ("SHIPPED", "OUT_FOR_DELIVERY")
+        else f"Order update: {status_label}"
+    )
+    html_message = f"""
+    <!doctype html>
+    <html>
+      <body style="margin:0;padding:24px 12px;background:#f5f3ee;font-family:Arial,Helvetica,sans-serif;color:#30352b;">
+        <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e8e2d6;">
+          <tr>
+            <td style="padding:27px 30px;background:#313e17;color:#ffffff;">
+              <div style="font-family:Georgia,serif;font-size:25px;letter-spacing:3px;">LUVARA</div>
+              <div style="padding-top:6px;color:#e3c77e;font-size:11px;letter-spacing:1.5px;">YOUR ORDER UPDATE</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:30px;">
+              <div style="color:#b08b3c;font-size:11px;font-weight:bold;letter-spacing:1.5px;">HELLO {customer_email}</div>
+              <h1 style="margin:9px 0 10px;font-family:Georgia,serif;font-size:25px;font-weight:normal;color:#313e17;">{escape(headline)}</h1>
+              <p style="margin:0 0 22px;color:#68685f;font-size:14px;line-height:1.7;">There’s an update on your Luvara order. Here are the latest details.</p>
+              <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:22px;background:#f8f6f1;">
+                <tr>
+                  <td style="padding:13px 15px;color:#777;font-size:11px;">ORDER NUMBER</td>
+                  <td style="padding:13px 15px;text-align:right;color:#313e17;font-size:14px;font-weight:bold;">{order_number}</td>
+                </tr>
+                <tr>
+                  <td style="padding:0 15px 14px;color:#777;font-size:11px;">CURRENT STATUS</td>
+                  <td style="padding:0 15px 14px;text-align:right;">
+                    <span style="display:inline-block;padding:6px 11px;background:#e9efdf;color:#40552b;font-size:12px;font-weight:bold;">{escape(status_label)}</span>
+                  </td>
+                </tr>
+              </table>
+              <h2 style="margin:0 0 9px;color:#313e17;font-family:Georgia,serif;font-size:17px;font-weight:normal;">Shipping details</h2>
+              <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border:1px solid #e8e2d6;">
+                <tr>
+                  <td style="width:35%;padding:12px 14px;border-bottom:1px solid #e8e2d6;color:#777;font-size:12px;">Courier</td>
+                  <td style="padding:12px 14px;border-bottom:1px solid #e8e2d6;color:#30352b;font-size:13px;font-weight:bold;">{courier_name}</td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 14px;color:#777;font-size:12px;">Tracking ID</td>
+                  <td style="padding:12px 14px;color:#30352b;font-size:13px;font-weight:bold;">{tracking_id}</td>
+                </tr>
+              </table>
+              <h2 style="margin:22px 0 9px;color:#313e17;font-family:Georgia,serif;font-size:17px;font-weight:normal;">Delivery address</h2>
+              <div style="padding:14px 16px;background:#f8f6f1;color:#555;font-size:13px;line-height:1.7;">{address_html}</div>
+              <p style="margin:24px 0 0;color:#68685f;font-size:13px;line-height:1.7;">
+                Thank you for shopping with Luvara.<br/><strong style="color:#313e17;">Warm regards, Team Luvara</strong>
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 30px;background:#f8f6f1;color:#858277;font-size:11px;">
+              Questions? Reply to this email and we’ll be happy to help.
+            </td>
+          </tr>
+        </table>
+      </body>
+    </html>
+    """
 
     try:
-        email = EmailMessage(
+        email = EmailMultiAlternatives(
             subject=subject,
             body=message,
             from_email=settings.DEFAULT_FROM_EMAIL,
             to=[order.user.email],
         )
+        email.attach_alternative(html_message, "text/html")
         email.send(fail_silently=False)
 
         print(" ORDER STATUS MAIL SENT")

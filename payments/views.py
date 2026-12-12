@@ -3,6 +3,7 @@ import hmac
 import hashlib
 import base64
 import json
+import logging
 from django.conf import settings
 from django.db import transaction
 from rest_framework.views import APIView
@@ -27,6 +28,8 @@ from orders.utils_invoice import generate_invoice_pdf
 from .models import PendingOrder
 from orders.utils import generate_order_number
 from addresses.models import Address
+
+logger = logging.getLogger(__name__)
 
 
 @transaction.atomic
@@ -59,9 +62,11 @@ def finalize_cashfree_order(order_number):
     })
 
     if order is None:
+        total_quantity = sum(item["quantity"] for item in pending.cart_data)
         order = Order.objects.create(
             user=pending.user,
             order_number=order_number,
+            total_quantity=total_quantity,
             subtotal_amount=pending.subtotal,
             discount_amount=pending.discount,
             shipping_amount=pending.shipping,
@@ -72,6 +77,11 @@ def finalize_cashfree_order(order_number):
             payment_method="ONLINE",
             payment_status="PAID",
         )
+    else:
+        total_quantity = sum(item["quantity"] for item in pending.cart_data)
+        if order.total_quantity != total_quantity:
+            order.total_quantity = total_quantity
+            order.save(update_fields=["total_quantity"])
 
     existing_variant_ids = set(
         order.items.values_list("variant_id", flat=True)
@@ -122,7 +132,7 @@ class CreateCashfreeOrderAPIView(APIView):
             user = request.user
             
 
-            print(" CREATE ORDER START")
+            logger.info("Cashfree order creation started for user %s", user.id)
 
             data = request.data.copy()
 
@@ -140,12 +150,10 @@ class CreateCashfreeOrderAPIView(APIView):
 )
 
             if not serializer.is_valid():
-                print(" SERIALIZER ERROR:", serializer.errors)
+                logger.warning("Cashfree order serializer rejected input: %s", serializer.errors)
                 return Response(serializer.errors, status=400)
 
             data = serializer.validated_data
-
-            print(" SERIALIZER DATA:", data)
 
             order_number = generate_order_number()
             total_amount = round(float(data["total"]), 2)
@@ -158,7 +166,8 @@ class CreateCashfreeOrderAPIView(APIView):
 
             order_meta = OrderMeta(
                 # return_url="http://localhost:3000/payment-success?order_id={order_id}"
-                 return_url="https://luvarastore.com/payment-success?order_id={order_id}"
+                return_url="https://luvarastore.com/payment-success?order_id={order_id}",
+                notify_url="https://api.luvarastore.com/api/payments/webhook/",
             )
 
             order_request = CreateOrderRequest(
@@ -176,7 +185,7 @@ class CreateCashfreeOrderAPIView(APIView):
                 create_order_request=order_request
             )
 
-            print(" CASHFREE RESPONSE:", response.data)
+            logger.info("Cashfree payment session created for order %s", order_number)
 
             # SAVE PENDING
             PendingOrder.objects.create(
@@ -201,7 +210,7 @@ class CreateCashfreeOrderAPIView(APIView):
                 ),
             )
 
-            print(" PENDING ORDER SAVED")
+            logger.info("Pending order saved for order %s", order_number)
 
             return Response({
                 "order_number": order_number,
@@ -210,7 +219,7 @@ class CreateCashfreeOrderAPIView(APIView):
             })
 
         except Exception as e:
-            print(" CREATE ORDER ERROR:", str(e))
+            logger.exception("Cashfree order creation failed")
             return Response({"error": str(e)}, status=500)
         
 
@@ -221,19 +230,18 @@ class CreateCashfreeOrderAPIView(APIView):
 class VerifyCashfreePaymentAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
-    @transaction.atomic
     def post(self, request):
         try:
-            print(" VERIFY START")
+            logger.info("Cashfree payment verification started")
 
             serializer = VerifyPaymentSerializer(data=request.data)
 
             if not serializer.is_valid():
-                print(" VERIFY SERIALIZER ERROR:", serializer.errors)
+                logger.warning("Cashfree verify serializer rejected input: %s", serializer.errors)
                 return Response(serializer.errors, status=400)
 
             order_number = serializer.validated_data["order_id"]
-            print(" VERIFY ORDER:", order_number)
+            logger.info("Verifying Cashfree order %s", order_number)
 
             cashfree = get_cashfree_client()
 
@@ -242,24 +250,32 @@ class VerifyCashfreePaymentAPIView(APIView):
                 order_id=order_number
             )
 
-            print(" CASHFREE STATUS:", response.data.order_status)
+            logger.info(
+                "Cashfree status for order %s: %s",
+                order_number,
+                response.data.order_status,
+            )
 
         except Exception as e:
-            print(" VERIFY ERROR:", str(e))
+            logger.exception("Cashfree payment verification failed")
             return Response({"payment_status": "PENDING"})
 
         if response.data.order_status == "PAID":
             order, created = finalize_cashfree_order(order_number)
 
             if not created:
-                print(" ALREADY CREATED")
+                logger.info("Cashfree order %s was already finalized", order_number)
                 return Response({"payment_status": "PAID"})
 
-            pdf_path = generate_invoice_pdf(order)
-            send_order_invoice_email(order, pdf_path)
-            send_admin_new_order_alert(order)
-
-            print(" EMAIL SENT")
+            try:
+                pdf_path = generate_invoice_pdf(order)
+                send_order_invoice_email(order, pdf_path)
+                send_admin_new_order_alert(order)
+            except Exception:
+                logger.exception(
+                    "Post-payment invoice or email processing failed for order %s",
+                    order_number,
+                )
 
             return Response({
                 "message": "Order created successfully",
@@ -279,13 +295,25 @@ class VerifyCashfreePaymentAPIView(APIView):
             }, status=201)
 
         elif response.data.order_status in ["ACTIVE", "PENDING"]:
-            print(" PAYMENT STILL PENDING")
+            logger.info("Cashfree payment is still pending for order %s", order_number)
             return Response({"payment_status": "PENDING"})
 
-        else:
-            print(" PAYMENT FAILED")
+        elif response.data.order_status in [
+            "EXPIRED",
+            "TERMINATED",
+            "TERMINATION_REQUESTED",
+        ]:
+            logger.warning("Cashfree payment failed for order %s", order_number)
             PendingOrder.objects.filter(order_number=order_number).delete()
             return Response({"payment_status": "FAILED"})
+
+        else:
+            logger.warning(
+                "Cashfree returned unknown status %s for order %s",
+                response.data.order_status,
+                order_number,
+            )
+            return Response({"payment_status": "PENDING"})
         
 
 # # =========================================================
@@ -296,30 +324,33 @@ class CashfreeWebhookAPIView(APIView):
     authentication_classes = []
     permission_classes = []
 
-    @transaction.atomic
     def post(self, request):
         try:
-            print(" WEBHOOK HIT")
+            logger.info("Cashfree webhook received")
 
             payload = request.body
-            received_signature = request.headers.get("x-webhook-signature")
+            timestamp = request.headers.get("x-webhook-timestamp", "")
+            received_signature = request.headers.get("x-webhook-signature", "")
 
             generated_signature = base64.b64encode(
                 hmac.new(
                     settings.CASHFREE_CLIENT_SECRET.encode(),
-                    payload,
+                    timestamp.encode() + payload,
                     hashlib.sha256
                 ).digest()
             ).decode()
 
-            if received_signature != generated_signature:
-                print(" INVALID SIGNATURE")
+            if not timestamp or not received_signature or not hmac.compare_digest(
+                received_signature,
+                generated_signature,
+            ):
+                logger.warning("Cashfree webhook signature validation failed")
                 return Response({"error": "Invalid signature"}, status=400)
 
             data = json.loads(payload)
             event = data.get("type")
 
-            print(" EVENT:", event)
+            logger.info("Cashfree webhook event: %s", event)
 
             if event in ["PAYMENT_SUCCESS_WEBHOOK", "PAYMENT_FAILED_WEBHOOK"]:
 
@@ -328,24 +359,31 @@ class CashfreeWebhookAPIView(APIView):
 
                 order_number = order_data["order_id"]
 
-                print(" ORDER:", order_number)
+                logger.info("Cashfree webhook relates to order %s", order_number)
 
                 if payment["payment_status"] == "SUCCESS":
-                    _, created = finalize_cashfree_order(order_number)
-                    print(
-                        " ORDER CREATED VIA WEBHOOK"
-                        if created
-                        else " ALREADY PROCESSED"
-                    )
+                    order, created = finalize_cashfree_order(order_number)
+                    if created:
+                        try:
+                            pdf_path = generate_invoice_pdf(order)
+                            send_order_invoice_email(order, pdf_path)
+                            send_admin_new_order_alert(order)
+                        except Exception:
+                            logger.exception(
+                                "Post-webhook invoice or email processing failed for order %s",
+                                order_number,
+                            )
+                        logger.info("Order %s finalized from Cashfree webhook", order_number)
+                    else:
+                        logger.info("Cashfree order %s was already processed", order_number)
 
                 else:
-                    print(" PAYMENT FAILED")
-                    PendingOrder.objects.filter(order_number=order_number).delete()
+                    logger.warning("Cashfree payment failed for order %s", order_number)
 
             return Response({"status": "ok"})
 
         except Exception as e:
-            print(" WEBHOOK ERROR:", str(e))
+            logger.exception("Cashfree webhook processing failed")
             return Response({"error": str(e)}, status=500)
 
 
